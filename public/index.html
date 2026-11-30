@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attendance System</title>
+<style>
+  body{font-family:Arial,sans-serif;background:#f3f5f9;margin:0;color:#222}
+  header{background:#1f3a6e;color:#fff;padding:12px 20px;display:flex;justify-content:space-between;align-items:center}
+  main{max-width:900px;margin:20px auto;padding:0 12px}
+  .card{background:#fff;border-radius:8px;padding:16px;margin-bottom:16px;box-shadow:0 1px 4px #0002}
+  input,select,button{padding:8px;margin:4px 4px 4px 0;border:1px solid #bbb;border-radius:4px;font-size:14px}
+  button{background:#1f3a6e;color:#fff;border:0;cursor:pointer}
+  button:hover{background:#2c5099}
+  table{border-collapse:collapse;width:100%}
+  th,td{border-bottom:1px solid #ddd;padding:6px;text-align:left}
+  .warn{color:#c00;font-weight:bold}
+  .hidden{display:none}
+  #msg{font-weight:bold;margin:8px 0}
+</style>
+</head>
+<body>
+<header><b>Student Attendance System</b><span id="who"></span></header>
+<main>
+<div id="msg"></div>
+
+<div id="loginBox" class="card" style="max-width:360px;margin:40px auto">
+  <h3>Login</h3>
+  <input id="email" placeholder="Email" style="width:92%"><br>
+  <input id="password" type="password" placeholder="Password" style="width:92%"><br>
+  <button onclick="login()">Login</button>
+</div>
+
+<!-- ADMIN -->
+<div id="adminBox" class="hidden">
+  <div class="card"><h3>Add class</h3>
+    <input id="cName" placeholder="Class name (e.g. CSE-A)"><input id="cYear" placeholder="Year" size="4"><input id="cSec" placeholder="Section" size="4">
+    <button onclick="addClass()">Add</button></div>
+  <div class="card"><h3>Add subject</h3>
+    <input id="sName" placeholder="Subject name"><input id="sCode" placeholder="Code">
+    <button onclick="addSubject()">Add</button></div>
+  <div class="card"><h3>Add user</h3>
+    <input id="uName" placeholder="Name"><input id="uEmail" placeholder="Email"><input id="uPass" placeholder="Password"><br>
+    <select id="uRole" onchange="roleChange()"><option>student</option><option>faculty</option></select>
+    <span id="stuFields"><input id="uRoll" placeholder="Roll no"><select id="uClass"></select></span>
+    <span id="facFields" class="hidden"><input id="uDept" placeholder="Department"></span>
+    <button onclick="addUser()">Create user</button></div>
+  <div class="card"><h3>Assign faculty to subject and class</h3>
+    <input id="aFac" placeholder="Faculty ID" size="8">
+    <select id="aSub"></select><select id="aClass"></select>
+    <button onclick="assign()">Assign</button>
+    <p style="font-size:13px;color:#666">Faculty ID = order of creation: the first faculty you add is 1, the second is 2, and so on.</p></div>
+  <div class="card"><h3>Classes and subjects (with IDs)</h3><div id="lists"></div></div>
+</div>
+
+<!-- FACULTY (admin can also use it) -->
+<div id="facultyBox" class="hidden">
+  <div class="card"><h3>Mark attendance</h3>
+    <select id="fClass"></select><select id="fSub"></select>
+    <input id="fDate" type="date"><input id="fPeriod" type="number" min="1" max="10" value="1" style="width:60px">
+    <button onclick="loadStudents()">Load students</button>
+    <table id="stuTable" class="hidden"><thead><tr><th>Roll no</th><th>Name</th><th>Present</th></tr></thead><tbody></tbody></table>
+    <button id="saveBtn" class="hidden" onclick="saveAttendance()">Save attendance</button></div>
+  <div class="card"><h3>History and report</h3>
+    <button onclick="history()">View history</button>
+    <button onclick="report()">Download subject report (CSV)</button>
+    <table id="histTable" class="hidden"><thead><tr><th>Date</th><th>Period</th><th>Roll no</th><th>Name</th><th>Status</th></tr></thead><tbody></tbody></table></div>
+</div>
+
+<!-- STUDENT -->
+<div id="studentBox" class="hidden">
+  <div class="card"><h3>My attendance</h3>
+    <table id="sumTable"><thead><tr><th>Subject</th><th>Present</th><th>Total</th><th>%</th><th></th></tr></thead><tbody></tbody></table></div>
+</div>
+</main>
+
+<script>
+let token = sessionStorage.getItem('token'), userRole = sessionStorage.getItem('role'), userName = sessionStorage.getItem('name');
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const say = (t, ok = true) => { $('msg').style.color = ok ? 'green' : 'red'; $('msg').textContent = t; };
+
+async function api(path, method = 'GET', body) {
+  const res = await fetch(path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+    body: body ? JSON.stringify(body) : undefined
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && token) { logout(); }
+  if (!res.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+
+async function login() {
+  try {
+    const d = await api('/api/login', 'POST', { email: $('email').value, password: $('password').value });
+    token = d.token; userRole = d.role; userName = d.name;
+    sessionStorage.setItem('token', token); sessionStorage.setItem('role', userRole); sessionStorage.setItem('name', userName);
+    say(''); init();
+  } catch (e) { say(e.message, false); }
+}
+function logout() { sessionStorage.clear(); token = null; location.reload(); }
+
+function opts(rows, label) { return rows.map(r => `<option value="${r.id}">${esc(label(r))}</option>`).join(''); }
+
+async function init() {
+  ['loginBox','adminBox','facultyBox','studentBox'].forEach(i => $(i).classList.add('hidden'));
+  if (!token) { $('loginBox').classList.remove('hidden'); $('who').innerHTML = ''; return; }
+  $('who').innerHTML = `${esc(userName)} (${esc(userRole)}) <button onclick="logout()">Logout</button>`;
+  $('fDate').value = new Date().toISOString().slice(0, 10);
+  if (userRole === 'student') { $('studentBox').classList.remove('hidden'); loadSummary(); return; }
+  await refreshLists();
+  $('facultyBox').classList.remove('hidden');
+  if (userRole === 'admin') $('adminBox').classList.remove('hidden');
+}
+
+async function refreshLists() {
+  const classes = await api('/api/classes'), subjects = await api('/api/subjects');
+  const cOpt = opts(classes, c => `${c.id} - ${c.name} (${c.section})`);
+  const sOpt = opts(subjects, s => `${s.id} - ${s.name} (${s.code})`);
+  ['uClass','aClass','fClass'].forEach(i => $(i).innerHTML = cOpt);
+  ['aSub','fSub'].forEach(i => $(i).innerHTML = sOpt);
+  $('lists').innerHTML = '<b>Classes:</b> ' + classes.map(c => `${c.id}: ${esc(c.name)}`).join(', ') +
+    '<br><b>Subjects:</b> ' + subjects.map(s => `${s.id}: ${esc(s.name)}`).join(', ');
+}
+
+function roleChange() {
+  const f = $('uRole').value === 'faculty';
+  $('facFields').classList.toggle('hidden', !f); $('stuFields').classList.toggle('hidden', f);
+}
+async function addClass() { try { await api('/api/admin/classes','POST',{name:$('cName').value,year:$('cYear').value,section:$('cSec').value}); say('Class added'); refreshLists(); } catch(e){ say(e.message,false);} }
+async function addSubject() { try { await api('/api/admin/subjects','POST',{name:$('sName').value,code:$('sCode').value}); say('Subject added'); refreshLists(); } catch(e){ say(e.message,false);} }
+async function addUser() {
+  try {
+    await api('/api/admin/users','POST',{ name:$('uName').value, email:$('uEmail').value, password:$('uPass').value,
+      role:$('uRole').value, roll_no:$('uRoll').value, class_id:$('uClass').value, department:$('uDept').value });
+    say('User created');
+  } catch(e){ say(e.message,false);} }
+async function assign() { try { await api('/api/admin/assign','POST',{faculty_id:$('aFac').value,subject_id:$('aSub').value,class_id:$('aClass').value}); say('Assigned'); } catch(e){ say(e.message,false);} }
+
+async function loadStudents() {
+  try {
+    const rows = await api('/api/faculty/students?class_id=' + $('fClass').value);
+    $('stuTable').querySelector('tbody').innerHTML = rows.map(r =>
+      `<tr><td>${esc(r.roll_no)}</td><td>${esc(r.name)}</td><td><input type="checkbox" data-id="${r.id}" checked></td></tr>`).join('');
+    $('stuTable').classList.remove('hidden'); $('saveBtn').classList.remove('hidden');
+    if (!rows.length) say('No students in this class', false); else say('');
+  } catch(e){ say(e.message,false);} }
+
+async function saveAttendance() {
+  try {
+    const records = [...document.querySelectorAll('#stuTable input[type=checkbox]')]
+      .map(c => ({ student_id: c.dataset.id, status: c.checked ? 'present' : 'absent' }));
+    const d = await api('/api/faculty/attendance','POST',{ subject_id:$('fSub').value, date:$('fDate').value, period:$('fPeriod').value, records });
+    say('Saved ' + d.saved + ' records');
+  } catch(e){ say(e.message,false);} }
+
+async function history() {
+  try {
+    const rows = await api('/api/faculty/history?subject_id=' + $('fSub').value);
+    $('histTable').querySelector('tbody').innerHTML = rows.map(r =>
+      `<tr><td>${esc(String(r.date).slice(0,10))}</td><td>${esc(r.period)}</td><td>${esc(r.roll_no)}</td><td>${esc(r.name)}</td><td>${esc(r.status)}</td></tr>`).join('');
+    $('histTable').classList.remove('hidden');
+  } catch(e){ say(e.message,false);} }
+
+async function report() {
+  try { const d = await api('/api/reports/subject','POST',{ subject_id:$('fSub').value }); window.open(d.url, '_blank'); say('Report ready (link expires in 5 minutes)'); }
+  catch(e){ say(e.message,false);} }
+
+async function loadSummary() {
+  try {
+    const rows = await api('/api/student/summary');
+    $('sumTable').querySelector('tbody').innerHTML = rows.map(r =>
+      `<tr><td>${esc(r.subject)}</td><td>${r.present}</td><td>${r.total}</td><td class="${r.warning?'warn':''}">${r.percentage}%</td><td>${r.warning?'<span class="warn">Below 75%</span>':''}</td></tr>`).join('')
+      || '<tr><td colspan="5">No attendance recorded yet</td></tr>';
+  } catch(e){ say(e.message,false);} }
+
+init();
+</script>
+</body>
+</html>
